@@ -2,708 +2,878 @@
   console.log("[app.js] loaded");
 
   function start() {
-    const msgEl = document.getElementById("msg");
-    const warnEl = document.getElementById("geom-warn");
-
-    function setMsg(text) {
-      if (msgEl) msgEl.textContent = text || "";
-    }
-    function setWarn(text) {
-      if (warnEl) warnEl.textContent = text || "";
-    }
-
-    // UMD の存在確認
+    // --- Library check ---
     if (!window.SpatialId || !window.SpatialId.Space) {
-      setMsg("空間IDライブラリが読み込まれていません。index.html の <script src> のパス/順序を確認してください。");
+      const m = document.getElementById("msg");
+      if (m) m.textContent = "空間IDライブラリが読み込まれていません（./lib/index.umd.js を確認）。";
+      console.error("SpatialId.Space not found");
       return;
     }
 
-    // 要素取得
-    function $(id) {
+    // --- Helpers ---
+    const $ = (id) => {
       const el = document.getElementById(id);
-      if (!el) throw new Error("Element #" + id + " not found");
+      if (!el) throw new Error(`Element #${id} not found`);
       return el;
+    };
+
+    const toastEl = $("toast");
+    let toastTimer = null;
+
+    function toast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 900);
     }
 
-    // 主要要素
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("コピーしました");
+      } catch {
+        // fallback
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        toast("コピーしました");
+      }
+    }
+
+    function safeNum(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : NaN;
+    }
+
+    function isGeoJSON(obj) {
+      return obj && typeof obj === "object" && typeof obj.type === "string";
+    }
+
+    function unwrapGeometry(obj) {
+      // Accept Geometry / Feature / FeatureCollection
+      if (!isGeoJSON(obj)) return null;
+
+      if (obj.type === "Feature") return obj.geometry;
+      if (obj.type === "FeatureCollection") {
+        // Merge bbox across features by collecting coords and bbox
+        // We'll return a pseudo-geometry with a computed bbox in calcRepresentativePoint().
+        return obj; // handle specially
+      }
+      return obj; // Geometry
+    }
+
+    function coordEach(geom, fn) {
+      // Very small coord walker (supports common types)
+      if (!geom) return;
+
+      const t = geom.type;
+
+      if (t === "FeatureCollection") {
+        for (const f of (geom.features || [])) {
+          if (f && f.geometry) coordEach(f.geometry, fn);
+        }
+        return;
+      }
+
+      if (t === "Feature") {
+        coordEach(geom.geometry, fn);
+        return;
+      }
+
+      const c = geom.coordinates;
+
+      if (t === "Point") fn(c);
+      else if (t === "MultiPoint" || t === "LineString") {
+        for (const p of c) fn(p);
+      } else if (t === "MultiLineString" || t === "Polygon") {
+        for (const ring of c) for (const p of ring) fn(p);
+      } else if (t === "MultiPolygon") {
+        for (const poly of c) for (const ring of poly) for (const p of ring) fn(p);
+      }
+    }
+
+    function bboxOfGeoJSON(gj) {
+      let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+      let has = false;
+
+      coordEach(gj, (p) => {
+        if (!Array.isArray(p) || p.length < 2) return;
+        const lng = Number(p[0]);
+        const lat = Number(p[1]);
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+        has = true;
+        minLng = Math.min(minLng, lng);
+        minLat = Math.min(minLat, lat);
+        maxLng = Math.max(maxLng, lng);
+        maxLat = Math.max(maxLat, lat);
+      });
+
+      if (!has) return null;
+      return { minLng, minLat, maxLng, maxLat };
+    }
+
+    function representativePointFromGeoJSON(gj) {
+      // Representative point = center of bbox
+      const b = bboxOfGeoJSON(gj);
+      if (!b) return null;
+      return {
+        lng: (b.minLng + b.maxLng) / 2,
+        lat: (b.minLat + b.maxLat) / 2,
+        bbox: b,
+      };
+    }
+
+    // --- Elements ---
     const Space = window.SpatialId.Space;
-    let currentSpace = null;
-    let lastGeojsonForDownload = null;
 
-    // ① 緯度経度フォーム
     const formEl = $("calc-form");
+    const msgEl = $("msg");
 
-    // ② ID入力
-    const idInputEl = $("id-input");
-    const idBtnEl = $("btn-id");
+    const latEl = $("lat");
+    const lngEl = $("lng");
+    const zEl = $("z");
+    const hEl = $("h");
 
-    // ③ GeoJSON入力
-    const geometryEl = $("geometry");
-    const geomBtnEl = $("btn-geometry");
-    const geomSampleBtnEl = $("btn-geometry-sample");
-    const geomBoundingBtnEl = $("btn-geometry-bounding");
-    const geomSpacesBtnEl = $("btn-geometry-spaces");
-    const geomZoomEl = $("geom-zoom");
-    const geomMinZoomEl = $("geom-min-zoom");
+    const clearBtn = $("clear");
+    const zoomPlusBtn = $("zoom-plus");
+    const zoomMinusBtn = $("zoom-minus");
 
-    // 結果
-    const zfxyEl = $("zfxy");
-    const tilehashEl = $("tilehash");
-    const centerEl = $("center");
-    const geojsonOutEl = $("geojson-out");
-    const v3dTableEl = $("v3d-table");
-    const v3dTbody = v3dTableEl.querySelector("tbody");
+    const zfxyOut = $("zfxy");
+    const tilehashOut = $("tilehash");
+    const centerOut = $("center");
+    const bboxOut = $("bbox");
+    const originOut = $("origin");
 
-    // 階層
     const aroundListEl = $("around-list");
     const parentListEl = $("parent-list");
     const childrenListEl = $("children-list");
-    const parentAtZoomEl = $("parent-atzoom");
-    const parentBtnEl = $("btn-parent");
 
-    // Geometry結果
-    const boundingListEl = $("bounding-list");
-    const spacesListEl = $("spaces-list");
-    const spacesCountEl = $("spaces-count");
+    const geojsonEl = $("geojson");
+    const geojsonSampleSel = $("geojson-sample");
+    const btnGeojsonSample = $("btn-geojson-sample");
+    const btnGeojsonCalc = $("btn-geojson-calc");
 
-    // 操作
-    const clearBtn = $("clear");
-    const sampleLocBtn = $("btn-sample-loc");
-    const sampleIdBtn = $("btn-sample-id");
-    const downloadGeojsonBtn = $("btn-download-geojson");
+    const coverGeojsonEl = $("cover-geojson");
+    const btnCoverSample = $("btn-cover-sample");
+    const btnCoverClear = $("btn-cover-clear");
 
-    // move
-    const moveStepEl = $("move-step");
-    const btnNorth = $("btn-north");
-    const btnSouth = $("btn-south");
-    const btnEast = $("btn-east");
-    const btnWest = $("btn-west");
-    const btnUp = $("btn-up");
-    const btnDown = $("btn-down");
-    const moveXEl = $("move-x");
-    const moveYEl = $("move-y");
-    const moveFEl = $("move-f");
-    const moveBtnEl = $("btn-move");
+    const minZoomEl = $("minZoom");
+    const coverZoomEl = $("coverZoom");
+    const btnBound = $("btn-bound");
+    const btnSpaces = $("btn-spaces");
 
-    // contains
-    const containsLngLatEl = $("contains-lnglat");
-    const containsAltEl = $("contains-alt");
-    const containsBtnEl = $("btn-contains");
-    const containsResultEl = $("contains-result");
+    const coverMsgEl = $("cover-msg");
+    const coverSummaryEl = $("cover-summary");
+    const coverListEl = $("cover-list");
 
-    // helper: 行生成
-    function rowForSpace(space) {
+    const vizEl = $("viz");
+
+    // Tabs
+    const tabButtons = Array.from(document.querySelectorAll(".tab"));
+    const panels = Array.from(document.querySelectorAll(".panel"));
+    tabButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tabButtons.forEach((b) => b.classList.remove("active"));
+        panels.forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        const id = btn.getAttribute("data-tab");
+        const panel = document.getElementById(id);
+        if (panel) panel.classList.add("active");
+      });
+    });
+
+    // Help tooltips (native title-like)
+    document.querySelectorAll(".help").forEach((el) => {
+      el.addEventListener("click", () => {
+        const txt = el.getAttribute("data-help") || "";
+        toast(txt);
+      });
+    });
+
+    // Click-to-copy outputs
+    zfxyOut.addEventListener("click", () => {
+      const t = zfxyOut.textContent || "";
+      if (t && t !== "-") copyText(t);
+    });
+    tilehashOut.addEventListener("click", () => {
+      const t = tilehashOut.textContent || "";
+      if (t && t !== "-") copyText(t);
+    });
+    centerOut.addEventListener("click", () => {
+      const t = centerOut.textContent || "";
+      if (t && t !== "-") copyText(t);
+    });
+    bboxOut.addEventListener("click", () => {
+      const t = bboxOut.textContent || "";
+      if (t && t !== "-") copyText(t);
+    });
+
+    // --- Rendering list items ---
+    function rowForSpace(space, labelRight = "") {
       const div = document.createElement("div");
       div.className = "list-item";
 
       const left = document.createElement("div");
-      left.innerHTML =
-        `<div><strong class="clickable" data-copy="${escapeHtml(space.zfxyStr.replace(/^\//, ""))}">${escapeHtml(space.zfxyStr.replace(/^\//, ""))}</strong></div>` +
-        `<div class="mini">zoom=${space.zoom}, tilehash=<span class="clickable" data-copy="${escapeHtml(space.id)}">${escapeHtml(space.id)}</span></div>`;
+      left.innerHTML = `
+        <div><strong>${space.zfxyStr.replace(/^\//, "")}</strong></div>
+        <div class="mini">zoom=${space.zoom}, tilehash=${space.id}</div>
+      `;
+
+      const right = document.createElement("div");
+      right.className = "mini";
+      right.textContent = labelRight;
 
       div.appendChild(left);
+      if (labelRight) div.appendChild(right);
+
+      div.addEventListener("click", () => {
+        // clicking a listed tile will set as current result
+        setCurrentSpace(space, "リストから選択");
+        toast("このタイルを結果として表示");
+      });
+
       return div;
     }
 
-    // helper: HTMLエスケープ
-    function escapeHtml(s) {
-      return String(s)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;")
-        .replaceAll("'", "&#039;");
+    // --- Visualization ---
+    function clearViz() {
+      vizEl.innerHTML = "";
+      // background grid (optional light)
+      const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      bg.setAttribute("x", "0");
+      bg.setAttribute("y", "0");
+      bg.setAttribute("width", "800");
+      bg.setAttribute("height", "360");
+      bg.setAttribute("fill", "#ffffff");
+      vizEl.appendChild(bg);
+
+      // subtle border
+      const frame = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      frame.setAttribute("x", "10");
+      frame.setAttribute("y", "10");
+      frame.setAttribute("width", "780");
+      frame.setAttribute("height", "340");
+      frame.setAttribute("fill", "none");
+      frame.setAttribute("stroke", "#e5e7eb");
+      frame.setAttribute("stroke-width", "1");
+      vizEl.appendChild(frame);
+
+      const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      t.setAttribute("x", "20");
+      t.setAttribute("y", "32");
+      t.setAttribute("fill", "#6b7280");
+      t.setAttribute("font-size", "12");
+      t.textContent = "ここにタイル（矩形）と代表点（●）を表示します";
+      vizEl.appendChild(t);
     }
 
-    // helper: コピー
-    async function copyText(text) {
+    function polyBounds(coords) {
+      // coords: [[lng,lat], ...]
+      let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+      let has = false;
+      for (const p of coords) {
+        if (!p || p.length < 2) continue;
+        const lng = Number(p[0]);
+        const lat = Number(p[1]);
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+        has = true;
+        minLng = Math.min(minLng, lng);
+        minLat = Math.min(minLat, lat);
+        maxLng = Math.max(maxLng, lng);
+        maxLat = Math.max(maxLat, lat);
+      }
+      if (!has) return null;
+      return { minLng, minLat, maxLng, maxLat };
+    }
+
+    function rectFromSpace(space) {
+      // Use tile polygon coords from space.toGeoJSON()
+      const gj = space.toGeoJSON();
+      const ring = gj && gj.coordinates && gj.coordinates[0];
+      if (!ring) return null;
+      const b = polyBounds(ring);
+      if (!b) return null;
+      return { ...b, id: space.id, zfxyStr: space.zfxyStr };
+    }
+
+    function computeViewBoxBounds(rects, points) {
+      let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+      let has = false;
+
+      for (const r of rects || []) {
+        has = true;
+        minLng = Math.min(minLng, r.minLng);
+        minLat = Math.min(minLat, r.minLat);
+        maxLng = Math.max(maxLng, r.maxLng);
+        maxLat = Math.max(maxLat, r.maxLat);
+      }
+      for (const p of points || []) {
+        if (!p) continue;
+        has = true;
+        minLng = Math.min(minLng, p.lng);
+        minLat = Math.min(minLat, p.lat);
+        maxLng = Math.max(maxLng, p.lng);
+        maxLat = Math.max(maxLat, p.lat);
+      }
+
+      if (!has) return null;
+
+      // Add padding (in degrees) for visibility
+      const padLng = (maxLng - minLng) * 0.08 || 0.01;
+      const padLat = (maxLat - minLat) * 0.08 || 0.01;
+
+      return {
+        minLng: minLng - padLng,
+        minLat: minLat - padLat,
+        maxLng: maxLng + padLng,
+        maxLat: maxLat + padLat,
+      };
+    }
+
+    function project(lng, lat, bounds) {
+      // map bounds -> SVG inner rect (10..790, 10..350)
+      const x0 = 20, y0 = 48;
+      const w = 760, h = 292;
+
+      const x = x0 + ((lng - bounds.minLng) / (bounds.maxLng - bounds.minLng)) * w;
+      // y is inverted (lat up)
+      const y = y0 + (1 - (lat - bounds.minLat) / (bounds.maxLat - bounds.minLat)) * h;
+      return { x, y };
+    }
+
+    function drawViz({ currentRect, coverRects, points, note }) {
+      vizEl.innerHTML = "";
+
+      // background
+      const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      bg.setAttribute("x", "0");
+      bg.setAttribute("y", "0");
+      bg.setAttribute("width", "800");
+      bg.setAttribute("height", "360");
+      bg.setAttribute("fill", "#ffffff");
+      vizEl.appendChild(bg);
+
+      const rectsAll = [
+        ...(coverRects || []),
+        ...(currentRect ? [currentRect] : []),
+      ];
+      const b = computeViewBoxBounds(rectsAll, points || []);
+      if (!b) {
+        clearViz();
+        return;
+      }
+
+      // frame
+      const frame = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      frame.setAttribute("x", "10");
+      frame.setAttribute("y", "10");
+      frame.setAttribute("width", "780");
+      frame.setAttribute("height", "340");
+      frame.setAttribute("fill", "none");
+      frame.setAttribute("stroke", "#e5e7eb");
+      frame.setAttribute("stroke-width", "1");
+      vizEl.appendChild(frame);
+
+      // Title line
+      const title = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      title.setAttribute("x", "20");
+      title.setAttribute("y", "28");
+      title.setAttribute("fill", "#111827");
+      title.setAttribute("font-size", "12");
+      title.setAttribute("font-weight", "700");
+      title.textContent = note || "可視化";
+      vizEl.appendChild(title);
+
+      // Bounds label
+      const bl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      bl.setAttribute("x", "20");
+      bl.setAttribute("y", "44");
+      bl.setAttribute("fill", "#6b7280");
+      bl.setAttribute("font-size", "11");
+      bl.textContent = `view: lng ${b.minLng.toFixed(4)}..${b.maxLng.toFixed(4)}, lat ${b.minLat.toFixed(4)}..${b.maxLat.toFixed(4)}`;
+      vizEl.appendChild(bl);
+
+      // Draw cover rects first (gray)
+      for (const r of coverRects || []) {
+        const p1 = project(r.minLng, r.maxLat, b);
+        const p2 = project(r.maxLng, r.minLat, b);
+
+        const rr = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rr.setAttribute("x", String(Math.min(p1.x, p2.x)));
+        rr.setAttribute("y", String(Math.min(p1.y, p2.y)));
+        rr.setAttribute("width", String(Math.abs(p2.x - p1.x)));
+        rr.setAttribute("height", String(Math.abs(p2.y - p1.y)));
+        rr.setAttribute("fill", "rgba(17, 24, 39, 0.06)");
+        rr.setAttribute("stroke", "rgba(17, 24, 39, 0.40)");
+        rr.setAttribute("stroke-width", "1");
+        vizEl.appendChild(rr);
+      }
+
+      // Draw current rect (blue)
+      if (currentRect) {
+        const p1 = project(currentRect.minLng, currentRect.maxLat, b);
+        const p2 = project(currentRect.maxLng, currentRect.minLat, b);
+
+        const rr = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rr.setAttribute("x", String(Math.min(p1.x, p2.x)));
+        rr.setAttribute("y", String(Math.min(p1.y, p2.y)));
+        rr.setAttribute("width", String(Math.abs(p2.x - p1.x)));
+        rr.setAttribute("height", String(Math.abs(p2.y - p1.y)));
+        rr.setAttribute("fill", "rgba(36, 87, 214, 0.10)");
+        rr.setAttribute("stroke", "rgba(36, 87, 214, 0.55)");
+        rr.setAttribute("stroke-width", "2");
+        vizEl.appendChild(rr);
+      }
+
+      // Draw points (red)
+      for (const p of points || []) {
+        const q = project(p.lng, p.lat, b);
+        const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        c.setAttribute("cx", String(q.x));
+        c.setAttribute("cy", String(q.y));
+        c.setAttribute("r", "5");
+        c.setAttribute("fill", "rgba(220,38,38,0.90)");
+        c.setAttribute("stroke", "rgba(220,38,38,0.60)");
+        c.setAttribute("stroke-width", "1");
+        vizEl.appendChild(c);
+      }
+    }
+
+    // --- Current state ---
+    let currentSpace = null;
+    let lastCoverRects = []; // array of rects from spacesForGeometry
+    let lastRepPoint = null; // {lng,lat}
+    let lastOrigin = "-";
+
+    // --- Main result rendering ---
+    function renderHierarchy(space) {
+      // Parent
       try {
-        await navigator.clipboard.writeText(String(text));
-        setMsg("コピーしました: " + String(text).slice(0, 80));
-      } catch (e) {
-        console.warn("clipboard failed", e);
-        setMsg("コピーに失敗しました（ブラウザ権限をご確認ください）");
-      }
-    }
-
-    // helper: クリックでコピー（data-copy）
-    document.addEventListener("click", (ev) => {
-      const t = ev.target;
-      if (t && t.dataset && typeof t.dataset.copy !== "undefined") {
-        copyText(t.dataset.copy);
-      }
-    });
-
-    // クリックコピー（主要結果）
-    zfxyEl.addEventListener("click", () => {
-      if (zfxyEl.textContent && zfxyEl.textContent !== "-") copyText(zfxyEl.textContent);
-    });
-    tilehashEl.addEventListener("click", () => {
-      if (tilehashEl.textContent && tilehashEl.textContent !== "-") copyText(tilehashEl.textContent);
-    });
-    centerEl.addEventListener("click", () => {
-      if (centerEl.textContent && centerEl.textContent !== "-") copyText(centerEl.textContent);
-    });
-    geojsonOutEl.addEventListener("click", () => {
-      if (geojsonOutEl.textContent && geojsonOutEl.textContent !== "-") copyText(geojsonOutEl.textContent);
-    });
-
-    // helper: 入力値取得
-    function getLocInputs() {
-      const lat = parseFloat(($("lat").value || "").trim());
-      const lng = parseFloat(($("lng").value || "").trim());
-      const z = parseInt(($("z").value || "25").trim(), 10);
-      const h = parseFloat(($("h").value || "0").trim());
-      return { lat, lng, z, h };
-    }
-
-    // helper: 安全なJSON parse
-    function safeJsonParse(text) {
-      try {
-        return { ok: true, value: JSON.parse(text) };
-      } catch (e) {
-        return { ok: false, error: e };
-      }
-    }
-
-    // helper: GeoJSONからBBox（[minLng,minLat,maxLng,maxLat]）
-    function bboxFromGeoJson(anyGeoJson) {
-      // Geometry/Feature/FeatureCollection を受ける
-      function eachCoord(g, fn) {
-        if (!g) return;
-
-        if (g.type === "Feature") return eachCoord(g.geometry, fn);
-        if (g.type === "FeatureCollection") {
-          (g.features || []).forEach((f) => eachCoord(f, fn));
-          return;
-        }
-
-        const type = g.type;
-        const c = g.coordinates;
-
-        if (type === "Point") {
-          fn(c);
-          return;
-        }
-        if (type === "MultiPoint" || type === "LineString") {
-          c.forEach(fn);
-          return;
-        }
-        if (type === "MultiLineString" || type === "Polygon") {
-          c.forEach((ring) => ring.forEach(fn));
-          return;
-        }
-        if (type === "MultiPolygon") {
-          c.forEach((poly) => poly.forEach((ring) => ring.forEach(fn)));
-          return;
-        }
-        if (type === "GeometryCollection") {
-          (g.geometries || []).forEach((gg) => eachCoord(gg, fn));
-          return;
-        }
-      }
-
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      let count = 0;
-
-      eachCoord(anyGeoJson, (pt) => {
-        if (!pt || pt.length < 2) return;
-        const x = Number(pt[0]);
-        const y = Number(pt[1]);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-        count++;
-        minX = Math.min(minX, x);
-        minY = Math.min(minY, y);
-        maxX = Math.max(maxX, x);
-        maxY = Math.max(maxY, y);
-      });
-
-      if (count === 0) throw new Error("GeoJSONから座標が取得できませんでした。");
-      return [minX, minY, maxX, maxY];
-    }
-
-    // helper: bbox中心
-    function centerFromBbox(b) {
-      return { lng: (b[0] + b[2]) / 2, lat: (b[1] + b[3]) / 2 };
-    }
-
-    // helper: Feature/FeatureCollection対応で Geometry を取り出す（基本はそのまま）
-    function extractGeometry(anyGeoJson) {
-      if (!anyGeoJson) return null;
-      if (anyGeoJson.type === "Feature") return anyGeoJson.geometry;
-      if (anyGeoJson.type === "FeatureCollection") {
-        // FeatureCollectionはライブラリ関数が想定していないことがあるので、
-        // bboxからPolygonを作って代替入力にする（安全側）
-        const b = bboxFromGeoJson(anyGeoJson);
-        return {
-          type: "Polygon",
-          coordinates: [[
-            [b[0], b[1]],
-            [b[0], b[3]],
-            [b[2], b[3]],
-            [b[2], b[1]],
-            [b[0], b[1]],
-          ]],
-        };
-      }
-      return anyGeoJson; // Geometry
-    }
-
-    // 表示更新（共通）
-    function renderAll(space) {
-      currentSpace = space;
-
-      // メイン
-      zfxyEl.textContent = space.zfxyStr.replace(/^\//, "");
-      tilehashEl.textContent = space.id;
-
-      const c = space.center;
-      centerEl.textContent = `${c.lng.toFixed(6)}, ${c.lat.toFixed(6)}, ${c.alt}`;
-
-      // toGeoJSON
-      try {
-        const gj = space.toGeoJSON();
-        lastGeojsonForDownload = gj;
-        geojsonOutEl.textContent = JSON.stringify(gj, null, 2);
-        geojsonOutEl.dataset.copy = geojsonOutEl.textContent;
+        parentListEl.innerHTML = "";
+        parentListEl.appendChild(rowForSpace(space.parent(), "parent"));
       } catch (e) {
         console.error(e);
-        geojsonOutEl.textContent = "-";
-        lastGeojsonForDownload = null;
+        parentListEl.innerHTML = "<div class='mini'>親の表示でエラー</div>";
       }
 
-      // vertices3d
+      // Children
       try {
-        const verts = space.vertices3d();
-        v3dTbody.innerHTML = "";
-        verts.forEach((v, idx) => {
-          const tr = document.createElement("tr");
-          tr.innerHTML = `<td>${idx}</td><td>${Number(v[0]).toFixed(6)}</td><td>${Number(v[1]).toFixed(6)}</td><td>${v[2]}</td>`;
-          v3dTbody.appendChild(tr);
-        });
+        childrenListEl.innerHTML = "";
+        const children = space.children();
+        if (!children || children.length === 0) {
+          childrenListEl.innerHTML = "<div class='mini'>子がありません</div>";
+        } else {
+          children.forEach((s, idx) => childrenListEl.appendChild(rowForSpace(s, `child ${idx+1}`)));
+        }
       } catch (e) {
         console.error(e);
-        v3dTbody.innerHTML = `<tr><td colspan="4" class="mini">エラー</td></tr>`;
+        childrenListEl.innerHTML = "<div class='mini'>子の表示でエラー</div>";
       }
 
-      // 周辺
+      // Surroundings
       try {
-        const around = space.surroundings();
         aroundListEl.innerHTML = "";
+        const around = space.surroundings();
         if (!around || around.length === 0) {
-          aroundListEl.innerHTML = '<div class="mini">周辺がありません</div>';
+          aroundListEl.innerHTML = "<div class='mini'>周辺なし</div>";
         } else {
           around.forEach((s) => aroundListEl.appendChild(rowForSpace(s)));
         }
       } catch (e) {
         console.error(e);
-        aroundListEl.innerHTML = '<div class="mini">周辺の表示でエラーが発生しました</div>';
-      }
-
-      // 親
-      try {
-        const parent = space.parent();
-        parentListEl.innerHTML = "";
-        parentListEl.appendChild(rowForSpace(parent));
-      } catch (e) {
-        console.error(e);
-        parentListEl.innerHTML = '<div class="mini">親の表示でエラーが発生しました</div>';
-      }
-
-      // 子
-      try {
-        const children = space.children();
-        childrenListEl.innerHTML = "";
-        if (!children || children.length === 0) {
-          childrenListEl.innerHTML = '<div class="mini">子がありません</div>';
-        } else {
-          children.forEach((s) => childrenListEl.appendChild(rowForSpace(s)));
-        }
-      } catch (e) {
-        console.error(e);
-        childrenListEl.innerHTML = '<div class="mini">子の表示でエラーが発生しました</div>';
-      }
-
-      // contains結果はリセット
-      containsResultEl.textContent = "-";
-
-      setMsg("レンダリング完了: " + space.zfxyStr);
-    }
-
-    // ==========
-    // ① 緯度経度 → Space
-    // ==========
-    formEl.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      setWarn("");
-
-      const { lat, lng, z, h } = getLocInputs();
-
-      if ([lat, lng, z, h].some((v) => Number.isNaN(v))) {
-        setMsg("入力値を確認してください（緯度・経度・ズーム・高さ）。");
-        return;
-      }
-      if (z < 0 || z > 30) {
-        setMsg("ズームレベルは 0〜30 の範囲で入力してください。");
-        return;
-      }
-
-      try {
-        const space = Space.getSpaceByLocation({ lat, lng, alt: h }, z);
-        renderAll(space);
-      } catch (e) {
-        console.error(e);
-        setMsg("計算中にエラーが発生しました。入力値とズームを確認してください。");
-      }
-    });
-
-    // サンプル（location）
-    sampleLocBtn.addEventListener("click", () => {
-      $("lat").value = "35.681236";
-      $("lng").value = "139.767125";
-      $("z").value = "25";
-      $("h").value = "0";
-      setMsg("サンプルを挿入しました。計算を押してください。");
-    });
-
-    // ==========
-    // ② ID → Space
-    // ==========
-    idBtnEl.addEventListener("click", () => {
-      setWarn("");
-      const s = (idInputEl.value || "").trim();
-      if (!s) {
-        setMsg("ID（tilehash または z/f/x/y）を入力してください。");
-        return;
-      }
-
-      try {
-        // z/f/x/y っぽい場合（/区切り）
-        const looksZfxy = s.includes("/") && /\/?\d+\/-?\d+\/\d+\/\d+/.test(s);
-        const space = looksZfxy ? Space.getSpaceByZFXY(s) : Space.getSpaceById(s);
-        renderAll(space);
-
-        // UI入力も更新（代表点として center を反映）
-        const c = space.center;
-        $("lat").value = String(c.lat);
-        $("lng").value = String(c.lng);
-        $("z").value = String(space.zoom);
-        $("h").value = String(c.alt);
-
-      } catch (e) {
-        console.error(e);
-        setMsg("IDの解析に失敗しました。tilehash または z/f/x/y を確認してください。");
-      }
-    });
-
-    // サンプル（ID）
-    sampleIdBtn.addEventListener("click", () => {
-      idInputEl.value = "25/0/29085312/12924340";
-      setMsg("サンプルを挿入しました。IDから計算を押してください。");
-    });
-
-    // ==========
-    // ③ GeoJSON → 代表点からSpace
-    // ==========
-    geomBtnEl.addEventListener("click", () => {
-      setWarn("");
-
-      const text = (geometryEl.value || "").trim();
-      if (!text) {
-        setMsg("Geometry（GeoJSON）を入力してください。");
-        return;
-      }
-
-      const parsed = safeJsonParse(text);
-      if (!parsed.ok) {
-        setMsg("GeoJSON の解析に失敗しました。JSON形式を確認してください。");
-        return;
-      }
-
-      try {
-        const bbox = bboxFromGeoJson(parsed.value);
-        const ctr = centerFromBbox(bbox);
-
-        // 現在の z/h を使用
-        const z = parseInt(($("z").value || "25").trim(), 10);
-        const h = parseFloat(($("h").value || "0").trim());
-
-        if ([z, h].some((v) => Number.isNaN(v))) {
-          setMsg("ズーム/高さが不正です。");
-          return;
-        }
-
-        // 入力欄も反映
-        $("lat").value = String(ctr.lat);
-        $("lng").value = String(ctr.lng);
-
-        const space = Space.getSpaceByLocation({ lat: ctr.lat, lng: ctr.lng, alt: h }, z);
-        renderAll(space);
-
-        setMsg("GeometryのBBox中心を代表点として計算しました。");
-
-      } catch (e) {
-        console.error(e);
-        setMsg("Geometryの処理に失敗しました。GeoJSONの内容を確認してください。");
-      }
-    });
-
-    // サンプル（GeoJSON）
-    geomSampleBtnEl.addEventListener("click", () => {
-      geometryEl.value = JSON.stringify({
-        type: "Polygon",
-        coordinates: [[
-          [139.760, 35.678],
-          [139.760, 35.686],
-          [139.772, 35.686],
-          [139.772, 35.678],
-          [139.760, 35.678]
-        ]]
-      }, null, 2);
-      setMsg("GeoJSONサンプル（Polygon）を挿入しました。");
-    });
-
-    // boundingSpaceForGeometry
-    geomBoundingBtnEl.addEventListener("click", () => {
-      setWarn("");
-      const text = (geometryEl.value || "").trim();
-      if (!text) {
-        setMsg("Geometry（GeoJSON）を入力してください。");
-        return;
-      }
-      const parsed = safeJsonParse(text);
-      if (!parsed.ok) {
-        setMsg("GeoJSON の解析に失敗しました。");
-        return;
-      }
-
-      try {
-        const g = extractGeometry(parsed.value);
-        const minZoom = parseInt((geomMinZoomEl.value || "25").trim(), 10);
-        if (Number.isNaN(minZoom)) {
-          setMsg("minZoom が不正です。");
-          return;
-        }
-
-        const space = Space.boundingSpaceForGeometry(g, minZoom);
-        boundingListEl.innerHTML = "";
-        boundingListEl.appendChild(rowForSpace(space));
-        setMsg("boundingSpaceForGeometry を計算しました。");
-
-      } catch (e) {
-        console.error(e);
-        boundingListEl.innerHTML = "<div class='mini'>エラー</div>";
-        setMsg("boundingSpaceForGeometry の計算に失敗しました（GeometryCollectionは非対応です）。");
-      }
-    });
-
-    // spacesForGeometry
-    geomSpacesBtnEl.addEventListener("click", () => {
-      setWarn("");
-      const text = (geometryEl.value || "").trim();
-      if (!text) {
-        setMsg("Geometry（GeoJSON）を入力してください。");
-        return;
-      }
-      const parsed = safeJsonParse(text);
-      if (!parsed.ok) {
-        setMsg("GeoJSON の解析に失敗しました。");
-        return;
-      }
-
-      try {
-        const g = extractGeometry(parsed.value);
-        const zoom = parseInt((geomZoomEl.value || "16").trim(), 10);
-        if (Number.isNaN(zoom)) {
-          setMsg("spacesForGeometry のズームが不正です。");
-          return;
-        }
-
-        const spaces = Space.spacesForGeometry(g, zoom);
-
-        // 件数が多くなりやすいのでUI安全装置
-        const LIMIT = 500;
-        spacesCountEl.textContent = String(spaces.length);
-        spacesListEl.innerHTML = "";
-
-        if (spaces.length === 0) {
-          spacesListEl.innerHTML = "<div class='mini'>0件</div>";
-        } else {
-          if (spaces.length > LIMIT) {
-            setWarn(`spacesForGeometry が ${spaces.length} 件になりました。表示は先頭 ${LIMIT} 件のみです（ズームを下げると減ります）。`);
-          }
-
-          spaces.slice(0, LIMIT).forEach((s) => spacesListEl.appendChild(rowForSpace(s)));
-        }
-
-        setMsg("spacesForGeometry を計算しました。");
-
-      } catch (e) {
-        console.error(e);
-        spacesCountEl.textContent = "-";
-        spacesListEl.innerHTML = "<div class='mini'>エラー</div>";
-        setMsg("spacesForGeometry の計算に失敗しました（GeometryCollectionは非対応です）。");
-      }
-    });
-
-    // ==========
-    // parent(atZoom)
-    // ==========
-    parentBtnEl.addEventListener("click", () => {
-      if (!currentSpace) {
-        setMsg("まず何か計算して Space を作ってください。");
-        return;
-      }
-      try {
-        const raw = (parentAtZoomEl.value || "").trim();
-        const atZoom = raw ? parseInt(raw, 10) : undefined;
-        const p = currentSpace.parent(atZoom);
-        renderAll(p);
-      } catch (e) {
-        console.error(e);
-        setMsg("parent(atZoom) に失敗しました。atZoomは現在のzoom以下で指定してください。");
-      }
-    });
-
-    // ==========
-    // move / north/south/east/west / up/down
-    // ==========
-    function withCurrentSpace(fn) {
-      if (!currentSpace) {
-        setMsg("まず計算して Space を作ってください。");
-        return;
-      }
-      try {
-        const next = fn(currentSpace);
-        renderAll(next);
-      } catch (e) {
-        console.error(e);
-        setMsg("移動に失敗しました。");
+        aroundListEl.innerHTML = "<div class='mini'>周辺の表示でエラー</div>";
       }
     }
 
-    function getStep() {
-      const s = parseInt((moveStepEl.value || "1").trim(), 10);
-      return Number.isNaN(s) ? 1 : s;
+    function renderResult(space, originText) {
+      zfxyOut.textContent = space.zfxyStr.replace(/^\//, "");
+      tilehashOut.textContent = space.id;
+
+      const c = space.center;
+      centerOut.textContent = `${c.lng.toFixed(6)}, ${c.lat.toFixed(6)}, ${c.alt}`;
+
+      const gj = space.toGeoJSON();
+      const ring = gj.coordinates[0];
+      const b = polyBounds(ring);
+      if (b) {
+        bboxOut.textContent =
+          `nw(${b.minLng.toFixed(6)}, ${b.maxLat.toFixed(6)}) / se(${b.maxLng.toFixed(6)}, ${b.minLat.toFixed(6)})`;
+      } else {
+        bboxOut.textContent = "-";
+      }
+
+      originOut.textContent = originText || "-";
     }
 
-    btnNorth.addEventListener("click", () => withCurrentSpace((sp) => sp.north(getStep())));
-    btnSouth.addEventListener("click", () => withCurrentSpace((sp) => sp.south(getStep())));
-    btnEast.addEventListener("click", () => withCurrentSpace((sp) => sp.east(getStep())));
-    btnWest.addEventListener("click", () => withCurrentSpace((sp) => sp.west(getStep())));
-    btnUp.addEventListener("click", () => withCurrentSpace((sp) => sp.up(getStep())));
-    btnDown.addEventListener("click", () => withCurrentSpace((sp) => sp.down(getStep())));
+    function setCurrentSpace(space, originText) {
+      currentSpace = space;
+      lastOrigin = originText || "-";
 
-    moveBtnEl.addEventListener("click", () => {
-      withCurrentSpace((sp) => {
-        const dx = parseInt((moveXEl.value || "0").trim(), 10);
-        const dy = parseInt((moveYEl.value || "0").trim(), 10);
-        const df = parseInt((moveFEl.value || "0").trim(), 10);
-        return sp.move({
-          x: Number.isNaN(dx) ? 0 : dx,
-          y: Number.isNaN(dy) ? 0 : dy,
-          f: Number.isNaN(df) ? 0 : df,
-        });
+      renderResult(space, lastOrigin);
+      renderHierarchy(space);
+
+      // Visualization: current space rect + representative point if any + cover rects if any
+      const currentRect = rectFromSpace(space);
+      const points = [];
+      if (lastRepPoint) points.push(lastRepPoint);
+      else points.push({ lng: space.center.lng, lat: space.center.lat });
+
+      drawViz({
+        currentRect,
+        coverRects: lastCoverRects || [],
+        points,
+        note: "タイル（青） / 覆い結果（灰） / 代表点（赤）",
       });
-    });
+    }
 
-    // ==========
-    // contains
-    // ==========
-    containsBtnEl.addEventListener("click", () => {
-      if (!currentSpace) {
-        setMsg("まず計算して Space を作ってください。");
-        return;
-      }
-
-      const s = (containsLngLatEl.value || "").trim();
-      if (!s || !s.includes(",")) {
-        setMsg("点（lng,lat）をカンマ区切りで入力してください。");
-        return;
-      }
-
-      const [lngStr, latStr] = s.split(",").map((x) => x.trim());
-      const lng = parseFloat(lngStr);
-      const lat = parseFloat(latStr);
-
-      if ([lng, lat].some((v) => Number.isNaN(v))) {
-        setMsg("点の座標が不正です。");
-        return;
-      }
-
-      const altRaw = (containsAltEl.value || "").trim();
-      const alt = altRaw ? parseFloat(altRaw) : undefined;
-      if (altRaw && Number.isNaN(alt)) {
-        setMsg("点の高さが不正です。");
-        return;
-      }
-
-      try {
-        const ok = currentSpace.contains({ lng, lat, alt });
-        containsResultEl.textContent = ok ? "true（含まれます）" : "false（含まれません）";
-        setMsg("contains 判定を実行しました。");
-      } catch (e) {
-        console.error(e);
-        setMsg("contains 判定に失敗しました。");
-      }
-    });
-
-    // ==========
-    // GeoJSON ダウンロード
-    // ==========
-    downloadGeojsonBtn.addEventListener("click", () => {
-      if (!lastGeojsonForDownload) {
-        setMsg("ダウンロードできるGeoJSONがありません。");
-        return;
-      }
-      const blob = new Blob([JSON.stringify(lastGeojsonForDownload, null, 2)], { type: "application/geo+json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "space.geojson";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setMsg("GeoJSONをダウンロードしました。");
-    });
-
-    // ==========
-    // クリア
-    // ==========
-    clearBtn.addEventListener("click", () => {
-      $("lat").value = "";
-      $("lng").value = "";
-      $("z").value = "25";
-      $("h").value = "0";
-
-      idInputEl.value = "";
-      geometryEl.value = "";
-
-      zfxyEl.textContent = "-";
-      tilehashEl.textContent = "-";
-      centerEl.textContent = "-";
-      geojsonOutEl.textContent = "-";
-      lastGeojsonForDownload = null;
+    // --- Reset ---
+    function resetOutputs() {
+      zfxyOut.textContent = "-";
+      tilehashOut.textContent = "-";
+      centerOut.textContent = "-";
+      bboxOut.textContent = "-";
+      originOut.textContent = "-";
 
       aroundListEl.innerHTML = "<div class='mini'>未計算</div>";
       parentListEl.innerHTML = "<div class='mini'>未計算</div>";
       childrenListEl.innerHTML = "<div class='mini'>未計算</div>";
 
-      boundingListEl.innerHTML = "<div class='mini'>未計算</div>";
-      spacesListEl.innerHTML = "<div class='mini'>未計算</div>";
-      spacesCountEl.textContent = "-";
+      coverSummaryEl.textContent = "未計算";
+      coverListEl.innerHTML = "<div class='mini'>未計算</div>";
+      coverMsgEl.textContent = "";
 
-      v3dTbody.innerHTML = `<tr><td colspan="4" class="mini">未計算</td></tr>`;
-
-      containsResultEl.textContent = "-";
-      setWarn("");
-      setMsg("入力をクリアしました。");
+      lastCoverRects = [];
+      lastRepPoint = null;
       currentSpace = null;
+
+      clearViz();
+    }
+
+    // --- Samples ---
+    function sampleGeoJSON(kind) {
+      if (kind === "point") {
+        return {
+          type: "Point",
+          coordinates: [139.767125, 35.681236]
+        };
+      }
+      if (kind === "line") {
+        return {
+          type: "LineString",
+          coordinates: [
+            [139.7660, 35.6810],
+            [139.7700, 35.6820],
+            [139.7720, 35.6840]
+          ]
+        };
+      }
+      if (kind === "polygon") {
+        return {
+          type: "Polygon",
+          coordinates: [
+            [
+              [139.764, 35.680],
+              [139.772, 35.680],
+              [139.772, 35.686],
+              [139.764, 35.686],
+              [139.764, 35.680]
+            ]
+          ]
+        };
+      }
+      if (kind === "feature") {
+        return {
+          type: "Feature",
+          properties: { name: "tokyo-station" },
+          geometry: {
+            type: "Point",
+            coordinates: [139.767125, 35.681236]
+          }
+        };
+      }
+      // feature collection
+      return {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { id: 1 },
+            geometry: { type: "Point", coordinates: [139.767125, 35.681236] }
+          },
+          {
+            type: "Feature",
+            properties: { id: 2 },
+            geometry: { type: "Point", coordinates: [139.770000, 35.683000] }
+          }
+        ]
+      };
+    }
+
+    function sampleCoverage() {
+      return {
+        type: "Polygon",
+        coordinates: [
+          [
+            [139.760, 35.679],
+            [139.775, 35.679],
+            [139.775, 35.690],
+            [139.760, 35.690],
+            [139.760, 35.679]
+          ]
+        ]
+      };
+    }
+
+    // --- A. Point calc ---
+    formEl.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+
+      const lat = safeNum(latEl.value);
+      const lng = safeNum(lngEl.value);
+      const z = parseInt(zEl.value, 10);
+      const alt = safeNum(hEl.value);
+
+      if ([lat, lng, z, alt].some((v) => Number.isNaN(v))) {
+        msgEl.textContent = "入力値を確認してください（緯度・経度・ズーム・高さ）。";
+        return;
+      }
+      if (z < 0 || z > 30) {
+        msgEl.textContent = "ズームは 0〜30 の範囲で入力してください。";
+        return;
+      }
+
+      try {
+        lastRepPoint = { lng, lat }; // representative is the point itself
+        lastCoverRects = []; // keep clean unless user did coverage
+        const space = Space.getSpaceByLocation({ lat, lng, alt }, z);
+        setCurrentSpace(space, "A: 1点（lat/lng/alt/z）から計算");
+        msgEl.textContent = "計算完了。";
+      } catch (e) {
+        console.error(e);
+        msgEl.textContent = "計算中にエラーが発生しました。入力値を確認してください。";
+      }
     });
 
-    // 初期表示
-    setMsg("準備完了。入力して計算してください。");
+    zoomPlusBtn.addEventListener("click", () => {
+      if (!currentSpace) { msgEl.textContent = "先に計算してください。"; return; }
+      const nextZoom = currentSpace.zoom + 1;
+      if (nextZoom > 30) { msgEl.textContent = "ズーム最大は 30 です。"; return; }
+      const c = currentSpace.center;
+      const space = Space.getSpaceByLocation({ lat: c.lat, lng: c.lng, alt: c.alt }, nextZoom);
+      zEl.value = String(nextZoom);
+      setCurrentSpace(space, "A: ズーム変更（+1）");
+      msgEl.textContent = `ズームを ${nextZoom} に変更しました。`;
+    });
+
+    zoomMinusBtn.addEventListener("click", () => {
+      if (!currentSpace) { msgEl.textContent = "先に計算してください。"; return; }
+      const nextZoom = currentSpace.zoom - 1;
+      if (nextZoom < 0) { msgEl.textContent = "ズーム最小は 0 です。"; return; }
+      const c = currentSpace.center;
+      const space = Space.getSpaceByLocation({ lat: c.lat, lng: c.lng, alt: c.alt }, nextZoom);
+      zEl.value = String(nextZoom);
+      setCurrentSpace(space, "A: ズーム変更（-1）");
+      msgEl.textContent = `ズームを ${nextZoom} に変更しました。`;
+    });
+
+    clearBtn.addEventListener("click", () => {
+      latEl.value = "";
+      lngEl.value = "";
+      zEl.value = "25";
+      hEl.value = "0";
+      geojsonEl.value = "";
+      coverGeojsonEl.value = "";
+      msgEl.textContent = "クリアしました。";
+      resetOutputs();
+    });
+
+    // --- B. GeoJSON calc ---
+    btnGeojsonSample.addEventListener("click", () => {
+      const kind = geojsonSampleSel.value;
+      geojsonEl.value = JSON.stringify(sampleGeoJSON(kind), null, 2);
+      toast("サンプルを挿入しました");
+    });
+
+    btnGeojsonCalc.addEventListener("click", () => {
+      const txt = (geojsonEl.value || "").trim();
+      if (!txt) {
+        toast("GeoJSONを入力してください");
+        return;
+      }
+
+      let obj;
+      try {
+        obj = JSON.parse(txt);
+      } catch (e) {
+        console.error(e);
+        toast("GeoJSONのJSON解析に失敗しました");
+        return;
+      }
+
+      const z = parseInt(zEl.value, 10);
+      const alt = safeNum(hEl.value);
+      if (!Number.isFinite(z) || z < 0 || z > 30 || Number.isNaN(alt)) {
+        toast("Aの入力（z / alt）を確認してください");
+        return;
+      }
+
+      const rep = representativePointFromGeoJSON(obj);
+      if (!rep) {
+        toast("GeoJSONの座標を読み取れませんでした");
+        return;
+      }
+
+      const { lng, lat } = rep;
+
+      // reflect into A inputs for transparency
+      latEl.value = String(lat);
+      lngEl.value = String(lng);
+
+      try {
+        lastRepPoint = { lng, lat };
+        // keep coverage rects as-is (user may want to compare)
+        const space = Space.getSpaceByLocation({ lat, lng, alt }, z);
+        setCurrentSpace(space, "B: GeoJSON → BBox中心（代表点）で計算");
+        msgEl.textContent = "GeoJSONから計算完了。";
+      } catch (e) {
+        console.error(e);
+        msgEl.textContent = "GeoJSON計算中にエラーが発生しました。";
+      }
+    });
+
+    // --- C. Coverage ---
+    btnCoverSample.addEventListener("click", () => {
+      coverGeojsonEl.value = JSON.stringify(sampleCoverage(), null, 2);
+      toast("Coverage用サンプルを挿入しました");
+    });
+
+    btnCoverClear.addEventListener("click", () => {
+      coverGeojsonEl.value = "";
+      coverMsgEl.textContent = "Coverage入力をクリアしました。";
+    });
+
+    function parseCoverageGeoJSON() {
+      const txt = (coverGeojsonEl.value || "").trim();
+      if (!txt) return { error: "Coverage用GeoJSONを入力してください" };
+      let obj;
+      try { obj = JSON.parse(txt); }
+      catch { return { error: "Coverage用GeoJSONのJSON解析に失敗しました" }; }
+      if (!isGeoJSON(obj)) return { error: "GeoJSON形式ではないようです（typeがありません）" };
+      return { obj };
+    }
+
+    btnBound.addEventListener("click", () => {
+      const { obj, error } = parseCoverageGeoJSON();
+      if (error) { coverMsgEl.textContent = error; return; }
+
+      const minZoom = parseInt(minZoomEl.value, 10);
+      if (!Number.isFinite(minZoom) || minZoom < 0 || minZoom > 30) {
+        coverMsgEl.textContent = "minZoom は 0〜30 の範囲で入力してください。";
+        return;
+      }
+
+      try {
+        const space = Space.boundingSpaceForGeometry(obj, minZoom);
+
+        // coverage output = single
+        coverSummaryEl.textContent = `boundingSpaceForGeometry: 1枚（minZoom=${minZoom}）`;
+        coverListEl.innerHTML = "";
+        coverListEl.appendChild(rowForSpace(space, "cover-one"));
+
+        // for viz: cover rect = the one tile
+        lastCoverRects = [rectFromSpace(space)].filter(Boolean);
+
+        // set also as current (so user sees it)
+        lastRepPoint = representativePointFromGeoJSON(obj)?.lng != null
+          ? { lng: representativePointFromGeoJSON(obj).lng, lat: representativePointFromGeoJSON(obj).lat }
+          : null;
+
+        setCurrentSpace(space, "C-1: 1枚で覆う（boundingSpaceForGeometry）");
+        coverMsgEl.textContent = "計算完了。";
+      } catch (e) {
+        console.error(e);
+        coverMsgEl.textContent = "計算中にエラーが発生しました。";
+      }
+    });
+
+    btnSpaces.addEventListener("click", () => {
+      const { obj, error } = parseCoverageGeoJSON();
+      if (error) { coverMsgEl.textContent = error; return; }
+
+      const zoom = parseInt(coverZoomEl.value, 10);
+      if (!Number.isFinite(zoom) || zoom < 0 || zoom > 30) {
+        coverMsgEl.textContent = "zoom は 0〜30 の範囲で入力してください。";
+        return;
+      }
+
+      // safety guard: prevent freezing
+      if (zoom >= 24) {
+        coverMsgEl.textContent = "zoomが高すぎてタイル数が増えすぎる可能性があります（まずは 16〜20 を推奨）。";
+        return;
+      }
+
+      try {
+        const spaces = Space.spacesForGeometry(obj, zoom) || [];
+        const n = spaces.length;
+
+        coverSummaryEl.textContent = `spacesForGeometry: ${n}枚（zoom=${zoom}）`;
+        coverListEl.innerHTML = "";
+
+        if (n === 0) {
+          coverListEl.innerHTML = "<div class='mini'>結果なし</div>";
+          lastCoverRects = [];
+          coverMsgEl.textContent = "結果が0件でした。";
+          return;
+        }
+
+        // limit list rendering to keep UI responsive
+        const MAX_LIST = 200;
+        const showSpaces = spaces.slice(0, MAX_LIST);
+        showSpaces.forEach((s, idx) => coverListEl.appendChild(rowForSpace(s, `#${idx+1}`)));
+        if (n > MAX_LIST) {
+          const note = document.createElement("div");
+          note.className = "mini";
+          note.textContent = `表示は先頭 ${MAX_LIST} 件まで（全 ${n} 件）。`;
+          coverListEl.appendChild(note);
+        }
+
+        // build cover rects for viz (limit too)
+        lastCoverRects = showSpaces.map(rectFromSpace).filter(Boolean);
+
+        // Do not forcibly overwrite currentSpace; but if none, set first
+        if (!currentSpace) {
+          lastRepPoint = representativePointFromGeoJSON(obj)?.lng != null
+            ? { lng: representativePointFromGeoJSON(obj).lng, lat: representativePointFromGeoJSON(obj).lat }
+            : null;
+          setCurrentSpace(spaces[0], "C-2: 分割して覆う（spacesForGeometry）先頭タイル");
+        } else {
+          // redraw viz keeping current
+          const currentRect = rectFromSpace(currentSpace);
+          const points = [];
+          if (lastRepPoint) points.push(lastRepPoint);
+          else points.push({ lng: currentSpace.center.lng, lat: currentSpace.center.lat });
+
+          drawViz({
+            currentRect,
+            coverRects: lastCoverRects,
+            points,
+            note: "タイル（青） / 覆い結果（灰） / 代表点（赤）",
+          });
+        }
+
+        coverMsgEl.textContent = "計算完了。";
+      } catch (e) {
+        console.error(e);
+        coverMsgEl.textContent = "計算中にエラーが発生しました。";
+      }
+    });
+
+    // Initial state
+    resetOutputs();
+    msgEl.textContent = "準備完了。A/B/C いずれかを実行してください。";
   }
 
   if (document.readyState === "loading") {

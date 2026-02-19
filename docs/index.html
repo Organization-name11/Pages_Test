@@ -9,101 +9,80 @@
 
 <body>
   <main class="container">
-
     <header class="header">
-      <div class="hero">
-        <div>
-          <h1>空間ID試行環境</h1>
-          <p class="sub">
-            緯度・経度・ズーム・高さ、<strong>ID（tilehash / z/f/x/y）</strong>、または
-            <strong>Geometry（GeoJSON）</strong> から <strong>z/f/x/y</strong> と <strong>tilehash</strong> を試算します。
-          </p>
+      <div class="title-row">
+        <h1>空間ID試行環境</h1>
+        <div class="pill">UMD: SpatialId.Space</div>
+      </div>
 
-          <div class="mini tip">
-            クリックでコピー：<span class="kbd">z/f/x/y</span> / <span class="kbd">tilehash</span> / <span class="kbd">GeoJSON</span>
-          </div>
-        </div>
+      <p class="sub">
+        目的別に3つの計算を提供します：①<strong>1点</strong>→空間ID、②<strong>GeoJSON</strong>→代表点→空間ID、③<strong>形状</strong>→タイルで覆う（1枚/分割）。
+      </p>
 
-        <!-- 空間IDっぽい図（イメージ） -->
-        <div class="hero-fig" aria-label="空間IDのイメージ図">
-          <svg viewBox="0 0 520 280" role="img">
-            <defs>
-              <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stop-color="#e7efff"/>
-                <stop offset="1" stop-color="#ffffff"/>
-              </linearGradient>
-              <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-                <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="rgba(36,87,214,0.18)"/>
-              </filter>
-            </defs>
-
-            <rect x="10" y="10" width="500" height="260" rx="18" fill="url(#g1)" stroke="#c9d3f8"/>
-
-            <!-- 2Dタイル格子 -->
-            <g transform="translate(42,42)" filter="url(#shadow)">
-              <rect x="0" y="0" width="220" height="220" rx="14" fill="#ffffff" stroke="#d0d7de"/>
-              <g stroke="#c9d3f8">
-                <line x1="55" y1="0" x2="55" y2="220"/>
-                <line x1="110" y1="0" x2="110" y2="220"/>
-                <line x1="165" y1="0" x2="165" y2="220"/>
-                <line x1="0" y1="55" x2="220" y2="55"/>
-                <line x1="0" y1="110" x2="220" y2="110"/>
-                <line x1="0" y1="165" x2="220" y2="165"/>
-              </g>
-
-              <!-- 選択セル -->
-              <rect x="110" y="55" width="55" height="55" fill="#e7efff" stroke="#2457d6" stroke-width="2"/>
-              <text x="18" y="240" font-size="12" fill="#555">2Dタイル（x,y）</text>
-            </g>
-
-            <!-- 高さ方向（f）を表す積層 -->
-            <g transform="translate(292,54)" filter="url(#shadow)">
-              <path d="M10,70 L140,10 L270,70 L140,130 Z" fill="#ffffff" stroke="#d0d7de"/>
-              <path d="M10,110 L140,50 L270,110 L140,170 Z" fill="#f4f7ff" stroke="#c9d3f8"/>
-              <path d="M10,150 L140,90 L270,150 L140,210 Z" fill="#e7efff" stroke="#2457d6" stroke-width="1.5"/>
-              <text x="18" y="238" font-size="12" fill="#555">高さ方向（f）</text>
-            </g>
-
-            <!-- ラベル -->
-            <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
-              <text x="40" y="30" font-size="14" fill="#0f2dbb" font-weight="700">空間ID（z/f/x/y）</text>
-              <text x="40" y="252" font-size="12" fill="#555">z：ズーム（解像度） / f：高さレイヤ / x,y：タイル座標</text>
-            </g>
-          </svg>
-        </div>
+      <div class="callout">
+        <div class="callout-title">用語ミニ解説</div>
+        <ul class="callout-list">
+          <li><span class="term">空間ID（z/f/x/y）</span>：ズーム(z)、高さ方向(f)、平面位置(x,y)で表すタイルID</li>
+          <li><span class="term">短縮ID（tilehash）</span>：z/f/x/y を短く表した文字列（相互変換可能）</li>
+          <li><span class="term">GeoJSON</span>：地理データのJSON。Geometry/Feature/FeatureCollection を入力OK</li>
+        </ul>
       </div>
     </header>
 
-    <p id="msg" class="msg" aria-live="polite"></p>
-
-    <!-- =========================
-         1) 緯度経度 → 空間ID
-         ========================= -->
+    <!-- ===== Visual ===== -->
     <section class="card">
-      <h2 class="section-title">① 緯度・経度・ズーム・高さ → 空間ID</h2>
+      <div class="card-head">
+        <h2 class="section-title">可視化（結果と連動）</h2>
+        <div class="mini">
+          タイル（矩形）と代表点（●）を簡易表示します（厳密な地図投影ではなくUI用の簡易描画）。
+        </div>
+      </div>
+
+      <div class="viz-wrap">
+        <svg id="viz" viewBox="0 0 800 360" aria-label="visualization"></svg>
+        <div class="viz-legend">
+          <div class="legend-item"><span class="swatch tile"></span>タイル（Space）</div>
+          <div class="legend-item"><span class="swatch cover"></span>覆い結果（複数タイル）</div>
+          <div class="legend-item"><span class="dot"></span>代表点 / 中心点</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== A. Point ===== -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">A. 1点から計算（Point → 空間ID）</h2>
+        <div class="mini">
+          緯度経度・ズーム・高さから <span class="term">空間ID（z/f/x/y）</span> と <span class="term">短縮ID（tilehash）</span> を計算します。
+        </div>
+      </div>
 
       <form id="calc-form" class="stack" novalidate>
         <div class="grid cols-2">
           <label class="field">
-            <span class="label">緯度 (度)</span>
+            <span class="label">緯度 (lat / 度)</span>
             <input type="number" id="lat" step="any" placeholder="例: 35.681236" required />
           </label>
-
           <label class="field">
-            <span class="label">経度 (度)</span>
+            <span class="label">経度 (lng / 度)</span>
             <input type="number" id="lng" step="any" placeholder="例: 139.767125" required />
           </label>
         </div>
 
         <div class="grid cols-2">
           <label class="field">
-            <span class="label">ズームレベル</span>
+            <span class="label">
+              ズーム (z)
+              <span class="help" data-help="タイルの細かさ。大きいほど細かい（枚数が増える）。">?</span>
+            </span>
             <input type="number" id="z" min="0" max="30" step="1" value="25" required />
-            <div class="mini">※ UIは0〜30、ライブラリ内部は高精度計算を含みます</div>
           </label>
 
           <label class="field">
-            <span class="label">高さ (m)</span>
+            <span class="label">
+              高さ (alt / m)
+              <span class="help" data-help="高さ方向の値。空間IDの f に反映されます。">?</span>
+            </span>
             <input type="number" id="h" step="any" value="0" required />
           </label>
         </div>
@@ -111,255 +90,226 @@
         <div class="actions">
           <button type="submit" id="btn" class="btn">計算</button>
           <button type="button" id="clear" class="btn secondary">クリア</button>
-          <button type="button" id="btn-sample-loc" class="btn secondary">サンプル挿入</button>
+          <button type="button" id="zoom-minus" class="btn ghost">ズーム -1</button>
+          <button type="button" id="zoom-plus" class="btn ghost">ズーム +1</button>
         </div>
+
+        <p id="msg" class="msg" aria-live="polite"></p>
       </form>
     </section>
 
-    <!-- =========================
-         2) ID → 空間ID
-         ========================= -->
+    <!-- ===== B. GeoJSON -> representative point ===== -->
     <section class="card">
-      <h2 class="section-title">② ID（tilehash / z/f/x/y） → 空間ID</h2>
-
-      <div class="stack">
-        <label class="field">
-          <span class="label">ID入力</span>
-          <input type="text" id="id-input" placeholder="例: 123456 / 25/0/123/456 / /25/0/123/456" />
-          <div class="mini">
-            tilehash（例: <span class="kbd">123456</span> や <span class="kbd">-123</span>）、
-            または z/f/x/y（例: <span class="kbd">25/0/123/456</span> / <span class="kbd">/25/0/123/456</span>）を入力
-          </div>
-        </label>
-
-        <div class="actions">
-          <button type="button" id="btn-id" class="btn">IDから計算</button>
-          <button type="button" id="btn-sample-id" class="btn secondary">サンプル挿入</button>
+      <div class="card-head">
+        <h2 class="section-title">B. GeoJSONから計算（代表点 → 空間ID）</h2>
+        <div class="mini">
+          GeoJSON（Geometry / Feature / FeatureCollection）を受け取り、<strong>BBox中心（代表点）</strong>で空間IDを計算します。
+          <span class="help" data-help="Polygonの重心ではなく、形状を囲む四角（BBox）の中心点を代表点として使います。線や面もOK。">?</span>
         </div>
       </div>
-    </section>
-
-    <!-- =========================
-         3) GeoJSON → 空間ID
-         ========================= -->
-    <section class="card">
-      <h2 class="section-title">③ Geometry（GeoJSON）入力 → 空間ID表示</h2>
 
       <div class="stack">
-        <label class="field">
-          <span class="label">Geometry（GeoJSON）</span>
-          <textarea id="geometry" rows="10" class="textarea" placeholder='例：
+        <div class="row">
+          <label class="field grow">
+            <span class="label">GeoJSON入力</span>
+            <textarea id="geojson" rows="10" class="textarea" placeholder='例：
 {
   "type": "Point",
   "coordinates": [139.767125, 35.681236]
 }'></textarea>
+          </label>
+        </div>
 
-          <div class="mini">
-            対応: <strong>Geometry / Feature / FeatureCollection</strong> の
-            Point / MultiPoint / LineString / MultiLineString / Polygon / MultiPolygon。
-            <br>
-            変換は「GeometryのBBox中心（代表点）」で計算します（Polygon重心ではなく簡易中心）。
+        <div class="grid cols-3">
+          <label class="field">
+            <span class="label">サンプル</span>
+            <select id="geojson-sample" class="select">
+              <option value="point">Point（東京駅付近）</option>
+              <option value="line">LineString</option>
+              <option value="polygon">Polygon（四角）</option>
+              <option value="feature">Feature（Point）</option>
+              <option value="fc">FeatureCollection</option>
+            </select>
+          </label>
+          <div class="field">
+            <span class="label">代表点の扱い</span>
+            <div class="mini boxed">
+              線・面は <strong>BBox中心</strong> を使用
+            </div>
           </div>
-        </label>
-
-        <div class="grid cols-2">
-          <label class="field">
-            <span class="label">spacesForGeometry 用ズーム</span>
-            <input type="number" id="geom-zoom" min="0" max="30" step="1" value="16">
-            <div class="mini">タイル分割（spacesForGeometry）に使うズーム</div>
-          </label>
-
-          <label class="field">
-            <span class="label">boundingSpaceForGeometry 用 minZoom</span>
-            <input type="number" id="geom-min-zoom" min="0" max="30" step="1" value="25">
-            <div class="mini">包含タイル計算に使う最小ズーム</div>
-          </label>
+          <div class="field">
+            <span class="label">この計算で使う z / alt</span>
+            <div class="mini boxed">
+              Aの入力（z/alt）を流用します
+            </div>
+          </div>
         </div>
 
         <div class="actions">
-          <button type="button" id="btn-geometry" class="btn">Geometryから計算（代表点）</button>
-          <button type="button" id="btn-geometry-sample" class="btn secondary">サンプル挿入</button>
-          <button type="button" id="btn-geometry-bounding" class="btn secondary">boundingSpaceForGeometry</button>
-          <button type="button" id="btn-geometry-spaces" class="btn secondary">spacesForGeometry</button>
+          <button type="button" id="btn-geojson-sample" class="btn secondary">サンプル挿入</button>
+          <button type="button" id="btn-geojson-calc" class="btn">GeoJSONから計算</button>
         </div>
 
-        <div class="mini warn" id="geom-warn"></div>
-
-        <div class="grid cols-2">
-          <div class="card inner">
-            <h3 class="mini">boundingSpaceForGeometry 結果</h3>
-            <div class="list" id="bounding-list"><div class="mini">未計算</div></div>
-          </div>
-          <div class="card inner">
-            <h3 class="mini">spacesForGeometry 結果</h3>
-            <div class="mini">件数: <strong id="spaces-count">-</strong></div>
-            <div class="list" id="spaces-list"><div class="mini">未計算</div></div>
-          </div>
+        <div class="mini">
+          対応: Geometry / Feature / FeatureCollection の
+          Point / MultiPoint / LineString / MultiLineString / Polygon / MultiPolygon
         </div>
       </div>
     </section>
 
-    <!-- =========================
-         結果（共通）
-         ========================= -->
+    <!-- ===== C. Coverage ===== -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">C. 形状をタイルで覆う（Coverage）</h2>
+        <div class="mini">
+          GeoJSON（主にPolygon推奨）を対象に、(1) <strong>1枚で覆う</strong> / (2) <strong>分割して覆う</strong> を行います。
+        </div>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="stack">
+          <label class="field">
+            <span class="label">
+              Coverage用 GeoJSON
+              <span class="help" data-help="Polygon/ MultiPolygon 推奨。LineStringでも動きますが意図とズレることがあります。">?</span>
+            </span>
+            <textarea id="cover-geojson" rows="10" class="textarea" placeholder='例：
+{
+  "type": "Polygon",
+  "coordinates": [[[139.76,35.68],[139.77,35.68],[139.77,35.69],[139.76,35.69],[139.76,35.68]]]
+}'></textarea>
+          </label>
+
+          <div class="actions">
+            <button type="button" id="btn-cover-sample" class="btn secondary">サンプル挿入</button>
+            <button type="button" id="btn-cover-clear" class="btn ghost">クリア</button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="tabs">
+            <button type="button" class="tab active" data-tab="cover-one">1枚で覆う</button>
+            <button type="button" class="tab" data-tab="cover-many">分割して覆う</button>
+          </div>
+
+          <div id="cover-one" class="panel active">
+            <div class="mini">
+              <strong>boundingSpaceForGeometry</strong>：形状全体を必ず覆う “代表タイル（1枚）” を返します。
+            </div>
+
+            <label class="field">
+              <span class="label">
+                minZoom（最小ズーム）
+                <span class="help" data-help="探索の細かさの下限。大きいほど細かい候補から探します。">?</span>
+              </span>
+              <input type="number" id="minZoom" min="0" max="30" step="1" value="25" />
+            </label>
+
+            <div class="actions">
+              <button type="button" id="btn-bound" class="btn">1枚で覆う</button>
+            </div>
+          </div>
+
+          <div id="cover-many" class="panel">
+            <div class="mini">
+              <strong>spacesForGeometry</strong>：指定ズームで形状に重なるタイルを列挙します（ズームが大きいほど枚数が増えます）。
+            </div>
+
+            <label class="field">
+              <span class="label">
+                分割ズーム（zoom）
+                <span class="help" data-help="タイル分割の細かさ。大きいほどタイル数が増え、重くなります。">?</span>
+              </span>
+              <input type="number" id="coverZoom" min="0" max="30" step="1" value="18" />
+            </label>
+
+            <div class="actions">
+              <button type="button" id="btn-spaces" class="btn">分割して覆う</button>
+            </div>
+
+            <div class="mini warn">
+              ※ zoom=25 など高ズームはタイル数が爆発しやすいので注意（UIが重くなります）。
+            </div>
+          </div>
+
+          <div id="cover-msg" class="msg"></div>
+        </div>
+      </div>
+
+      <div class="grid cols-2">
+        <section class="subcard">
+          <h3 class="mini-title">Coverage結果</h3>
+          <div class="mini" id="cover-summary">未計算</div>
+          <div class="list" id="cover-list"><div class="mini">未計算</div></div>
+        </section>
+
+        <section class="subcard">
+          <h3 class="mini-title">Hierarchy（親 / 子 / 周辺）</h3>
+          <div class="grid cols-2">
+            <div>
+              <div class="mini strong">親</div>
+              <div class="list" id="parent-list"><div class="mini">未計算</div></div>
+            </div>
+            <div>
+              <div class="mini strong">子</div>
+              <div class="list" id="children-list"><div class="mini">未計算</div></div>
+            </div>
+          </div>
+
+          <div class="spacer"></div>
+
+          <div class="mini strong">周辺タイル（同一ズーム）</div>
+          <div class="list" id="around-list"><div class="mini">未計算</div></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ===== Result ===== -->
     <section id="result" class="card result-card">
-      <h2 class="section-title">結果</h2>
+      <div class="card-head">
+        <h2 class="section-title">結果（空間ID）</h2>
+        <div class="mini">出力はクリックでコピーできます。</div>
+      </div>
 
       <div class="out result-out">
         <div class="out-line result-zfxy-line">
-          <strong class="label-strong">z/f/x/y:</strong>
+          <strong class="label-strong">空間ID（z/f/x/y）</strong>
           <code id="zfxy" class="zfxy-accent clickable" title="クリックでコピー">-</code>
         </div>
 
         <div class="out-line result-id-line">
-          <strong>tilehash:</strong>
+          <strong>短縮ID（tilehash）</strong>
           <code id="tilehash" class="result-code-lg clickable" title="クリックでコピー">-</code>
         </div>
 
         <div class="out-line result-center-line">
-          <strong>中心 (lng, lat, alt):</strong>
+          <strong>中心（lng, lat, alt）</strong>
           <code id="center" class="result-code-md clickable" title="クリックでコピー">-</code>
         </div>
-      </div>
 
-      <div class="divider"></div>
-
-      <div class="grid cols-2">
-        <div class="card inner">
-          <h3 class="mini">toGeoJSON()</h3>
-          <pre id="geojson-out" class="pre clickable" title="クリックでコピー">-</pre>
-          <div class="actions">
-            <button type="button" id="btn-download-geojson" class="btn secondary">GeoJSONをダウンロード</button>
-          </div>
+        <div class="out-line">
+          <strong>BBox（nw / se）</strong>
+          <code id="bbox" class="result-code-md clickable" title="クリックでコピー">-</code>
         </div>
 
-        <div class="card inner">
-          <h3 class="mini">vertices3d()</h3>
-          <div class="mini">8頂点（floor/ceil）</div>
-          <div class="table-wrap">
-            <table class="table" id="v3d-table">
-              <thead>
-                <tr><th>#</th><th>lng</th><th>lat</th><th>alt</th></tr>
-              </thead>
-              <tbody>
-                <tr><td colspan="4" class="mini">未計算</td></tr>
-              </tbody>
-            </table>
-          </div>
+        <div class="out-line">
+          <strong>入力の由来</strong>
+          <code id="origin" class="result-code-md">-</code>
         </div>
       </div>
+
+      <div class="toast" id="toast" aria-live="polite"></div>
     </section>
 
-    <!-- =========================
-         階層（親・子・周辺）
-         ========================= -->
-    <section class="card">
-      <h2 class="section-title">階層（parent / children / surroundings）</h2>
-
-      <div class="grid cols-2">
-        <div class="card inner">
-          <h3 class="mini">parent()</h3>
-          <div class="actions">
-            <label class="field inline">
-              <span class="label">atZoom（任意）</span>
-              <input type="number" id="parent-atzoom" min="0" max="30" step="1" placeholder="例: 18">
-            </label>
-            <button type="button" id="btn-parent" class="btn secondary">親へ</button>
-          </div>
-          <div class="list" id="parent-list"><div class="mini">未計算</div></div>
-        </div>
-
-        <div class="card inner">
-          <h3 class="mini">children()</h3>
-          <div class="list" id="children-list"><div class="mini">未計算</div></div>
-        </div>
-      </div>
-
-      <div class="card inner">
-        <h3 class="mini">surroundings()</h3>
-        <div class="list" id="around-list"><div class="mini">未計算</div></div>
-      </div>
-    </section>
-
-    <!-- =========================
-         移動（move / north/east... / up/down）
-         ========================= -->
-    <section class="card">
-      <h2 class="section-title">移動（move / north/south/east/west / up/down）</h2>
-
-      <div class="grid cols-2">
-        <div class="card inner">
-          <h3 class="mini">ワンクリック移動</h3>
-          <div class="actions wrap">
-            <label class="field inline">
-              <span class="label">step</span>
-              <input type="number" id="move-step" value="1" step="1">
-            </label>
-
-            <button type="button" class="btn secondary" id="btn-north">north(+y)</button>
-            <button type="button" class="btn secondary" id="btn-south">south(-y)</button>
-            <button type="button" class="btn secondary" id="btn-east">east(+x)</button>
-            <button type="button" class="btn secondary" id="btn-west">west(-x)</button>
-            <button type="button" class="btn secondary" id="btn-up">up(+f)</button>
-            <button type="button" class="btn secondary" id="btn-down">down(-f)</button>
-          </div>
-          <div class="mini">※ 現在の Space がない場合は動きません</div>
-        </div>
-
-        <div class="card inner">
-          <h3 class="mini">move({x,y,f})</h3>
-          <div class="grid cols-3">
-            <label class="field">
-              <span class="label">x</span>
-              <input type="number" id="move-x" value="0" step="1">
-            </label>
-            <label class="field">
-              <span class="label">y</span>
-              <input type="number" id="move-y" value="0" step="1">
-            </label>
-            <label class="field">
-              <span class="label">f</span>
-              <input type="number" id="move-f" value="0" step="1">
-            </label>
-          </div>
-          <div class="actions">
-            <button type="button" id="btn-move" class="btn">move 実行</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =========================
-         contains（点がSpace内か）
-         ========================= -->
-    <section class="card">
-      <h2 class="section-title">contains（点がこのSpace内か）</h2>
-
-      <div class="grid cols-2">
-        <label class="field">
-          <span class="label">点（lng,lat）</span>
-          <input type="text" id="contains-lnglat" placeholder="例: 139.767125,35.681236">
-          <div class="mini">カンマ区切り</div>
-        </label>
-
-        <label class="field">
-          <span class="label">点の高さ alt（任意）</span>
-          <input type="number" id="contains-alt" placeholder="未入力なら高度判定を無視">
-        </label>
-      </div>
-
-      <div class="actions">
-        <button type="button" id="btn-contains" class="btn secondary">contains 判定</button>
-      </div>
-
+    <footer class="footer">
       <div class="mini">
-        判定結果: <strong id="contains-result">-</strong>
+        読み込み：<code>./lib/index.umd.js</code> → <code>./app.js</code>（defer）
       </div>
-    </section>
-
-    <!-- ✅ 読み込み順：UMD（ライブラリ）→ アプリ -->
-    <script src="./lib/index.umd.js" defer></script>
-    <script src="./app.js" defer></script>
+    </footer>
   </main>
+
+  <!-- scripts -->
+  <script src="./lib/index.umd.js" defer></script>
+  <script src="./app.js" defer></script>
 </body>
 </html>
