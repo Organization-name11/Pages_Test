@@ -1,24 +1,23 @@
-
 <!doctype html>
 <html lang="ja">
-
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>空間IDお試し環境</title>
+  <title>空間ID試行環境</title>
   <link rel="stylesheet" href="./style.css">
 </head>
 
 <body>
   <main class="container">
     <header class="header">
-      <h1>空間IDお試し環境</h1>
+      <h1>空間ID試行環境</h1>
       <p class="sub">
-        緯度・経度・ズーム・高さから <strong>z/f/x/y</strong> と <strong>tilehash</strong> を試算します。
+        緯度・経度・ズーム・高さ、または <strong>Geometry（GeoJSON）</strong> から
+        <strong>z/f/x/y</strong> と <strong>tilehash</strong> を試算します。
       </p>
     </header>
 
-    <!-- 入力フォーム -->
+    <!-- 入力フォーム（緯度経度） -->
     <form id="calc-form" class="stack" novalidate>
       <label class="field">
         <span class="label">緯度 (度)</span>
@@ -45,6 +44,30 @@
       <p id="msg" class="msg" aria-live="polite"></p>
     </form>
 
+    <!-- Geometry（GeoJSON）入力 -->
+    <section class="card">
+      <h2 class="section-title">Geometry（GeoJSON）から計算</h2>
+
+      <div class="stack">
+        <label class="field">
+          <span class="label">Geometry（GeoJSON）</span>
+          <textarea id="geometry" rows="8" class="textarea" placeholder='例：
+{
+  "type": "Point",
+  "coordinates": [139.767125, 35.681236]
+}'></textarea>
+          <div class="mini">
+            対応: Point / Polygon / LineString（LineString は先頭座標を使用）
+          </div>
+        </label>
+
+        <div class="actions">
+          <button type="button" id="btn-geometry" class="btn">Geometryから計算</button>
+          <button type="button" id="btn-geometry-sample" class="btn secondary">サンプル挿入</button>
+        </div>
+      </div>
+    </section>
+
     <!-- 結果 -->
     <section id="result" class="card result-card">
       <h2 class="section-title">結果</h2>
@@ -53,10 +76,13 @@
           <strong class="label-strong">z/f/x/y:</strong>
           <code id="zfxy" class="zfxy-accent">-</code>
         </div>
+
         <div class="out-line result-id-line">
           <strong>tilehash:</strong>
-          <code id="tilehash" class="result-code-lg">-</code>
+          <code id="tilehash" class="result-code-lg clickable" title="クリックでコピー">-</code>
+          <span id="copy-msg" class="mini"></span>
         </div>
+
         <div class="out-line result-center-line">
           <strong>中心 (lng, lat, alt):</strong>
           <code id="center" class="result-code-md">-</code>
@@ -71,6 +97,7 @@
         <button id="zoom-plus" class="btn">ズームレベル +1</button>
         <button id="zoom-minus" class="btn">ズームレベル -1</button>
       </div>
+      <div class="mini">中心座標（lng/lat/alt）を維持してズームだけ変更します。</div>
     </section>
 
     <!-- 親・子 -->
@@ -94,8 +121,7 @@
     </section>
   </main>
 
-  <!-- ✅ 読み込み順：UMD（ライブラリ）→ アプリ。defer で後段実行 -->
-<script src="./lib/index.umd.js" defer></script>
-<script src="./app.js" defer></script>
+  <script src="./lib/index.umd.js" defer></script>
+  <script src="./app.js" defer></script>
 </body>
 </html>
